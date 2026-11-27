@@ -89,6 +89,8 @@
           <div class="total-line"><span>Monto total</span><strong id="montoTotalDisplay">$0.00</strong></div>
           <label for="r-anticipo">Anticipo</label>
           <input id="r-anticipo" type="number" min="0" step="0.01" placeholder="0.00">
+          <p class="hint" id="pendingCreateNotice" role="status" aria-live="polite" hidden></p>
+          <button type="button" class="secondary-button full-button" id="checkPendingCreateButton" hidden>Verificar estado del envío</button>
           <button type="submit" class="primary-button" id="btnCrear">Generar comprobante</button>
           <button type="button" class="secondary-button full-button clear-button" id="clearFormButton" hidden>Limpiar formulario</button>
           <p class="error" id="err-r-conexion" hidden>El administrador debe configurar Google Sheets antes de continuar.</p>
@@ -99,7 +101,7 @@
       <section class="tab-content" id="tab-entregar" hidden>
         <div class="card">
           <label for="e-folio">Buscar cliente, teléfono o folio *</label>
-          <div class="search-row"><input id="e-folio" placeholder="Ej: Ana López, 5512345678 o 260825-143210"><button type="button" class="primary-button" id="searchButton">Buscar</button></div>
+          <div class="search-row"><input id="e-folio" placeholder="Ej: Ana López, 5512345678 o 261127-110016-A1B2C3D4E5F6"><button type="button" class="primary-button" id="searchButton">Buscar</button></div>
           <div class="delivery-filter" role="group" aria-label="Filtrar tickets por entrega">
             <button type="button" class="filter-button active" data-delivery-filter="pendientes">Pendientes</button>
             <button type="button" class="filter-button" data-delivery-filter="entregados">Entregados</button>

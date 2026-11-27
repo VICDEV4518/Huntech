@@ -9,6 +9,7 @@ let currentFolio = null;
 let currentTicketData = null;
 let deliveryFilter = 'pendientes';
 let deliveryResults = [];
+const PENDING_CREATE_KEY = 'huntech-pending-create';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(n);
@@ -21,6 +22,7 @@ function init() {
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => cambiarTab(tab.dataset.tab)));
   $('saveUrlButton').addEventListener('click', guardarUrl);
   $('testUrlButton').addEventListener('click', probarConexion);
+  $('checkPendingCreateButton').addEventListener('click', verificarEnvioPendiente);
   $('addConceptButton').addEventListener('click', () => agregarConcepto());
   $('clearFormButton').addEventListener('click', limpiarFormulario);
   $('ticketForm').addEventListener('submit', (event) => {
@@ -40,6 +42,7 @@ function init() {
   const savedUser = sessionStorage.getItem('huntech-user');
   if (savedUser && USERS[savedUser]) showApp(savedUser);
   agregarConcepto();
+  actualizarAvisoEnvioPendiente();
 }
 
 function login(event) {
@@ -159,6 +162,101 @@ function callSheet(payload) {
   });
 }
 
+function crearIdSolicitud() {
+  if (!window.crypto || !window.crypto.getRandomValues) {
+    throw new Error('Este navegador no permite generar un identificador seguro para el envío.');
+  }
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function calcularHuellaSolicitud(data) {
+  if (!window.crypto || !window.crypto.subtle || typeof TextEncoder === 'undefined') {
+    throw new Error('Este navegador no permite proteger el reintento. Abre la página con HTTPS y usa un navegador actualizado.');
+  }
+
+  const contenido = JSON.stringify([
+    data.cliente, data.telefono, data.tipo, data.marca, data.modelo,
+    data.enciende, data.falla, data.conceptosText, Number(data.monto), Number(data.anticipo)
+  ]);
+  const bytes = new TextEncoder().encode(contenido);
+  const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function leerEnvioPendiente() {
+  const stored = localStorage.getItem(PENDING_CREATE_KEY);
+  if (!stored) return null;
+
+  let pending;
+  try {
+    pending = JSON.parse(stored);
+  } catch (error) {
+    throw new Error('No se pudo leer el envío pendiente guardado en este navegador. Verifica la Sheet antes de iniciar otro ticket.');
+  }
+
+  if (!pending || !/^[0-9a-f]{32}$/.test(pending.requestId || '') || !/^[0-9a-f]{64}$/.test(pending.requestHash || '')) {
+    throw new Error('El envío pendiente guardado en este navegador está incompleto. Verifica la Sheet antes de iniciar otro ticket.');
+  }
+  return pending;
+}
+
+function mostrarAvisoEnvioPendiente(message, pending) {
+  const notice = $('pendingCreateNotice');
+  const checkButton = $('checkPendingCreateButton');
+  notice.textContent = message;
+  notice.hidden = !message;
+  checkButton.hidden = !pending;
+}
+
+function actualizarAvisoEnvioPendiente() {
+  try {
+    const pending = leerEnvioPendiente();
+    mostrarAvisoEnvioPendiente(
+      pending
+        ? 'Hay un intento de guardado sin confirmar. Reingresa exactamente los mismos datos o verifica su estado antes de continuar con otro ticket.'
+        : '',
+      Boolean(pending)
+    );
+  } catch (error) {
+    mostrarAvisoEnvioPendiente(error.message, false);
+  }
+}
+
+async function verificarEnvioPendiente() {
+  const button = $('checkPendingCreateButton');
+  let pending;
+  try {
+    pending = leerEnvioPendiente();
+    if (!pending) {
+      actualizarAvisoEnvioPendiente();
+      return;
+    }
+
+    button.disabled = true;
+    button.textContent = 'Verificando...';
+    const result = await callSheet({
+      action: 'checkCreate',
+      requestId: pending.requestId,
+      requestHash: pending.requestHash
+    });
+    if (!result.success) throw new Error(result.error || 'No se pudo verificar el envío pendiente');
+
+    localStorage.removeItem(PENDING_CREATE_KEY);
+    if (result.exists) {
+      mostrarAvisoEnvioPendiente(`El envío ya está guardado con el folio ${result.folio}.`, false);
+    } else {
+      mostrarAvisoEnvioPendiente('No se encontró una fila para ese envío. Se liberó el intento pendiente y puedes continuar.', false);
+    }
+  } catch (error) {
+    mostrarAvisoEnvioPendiente(`No se pudo resolver el envío pendiente; se conserva el bloqueo. ${error.message}`, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Verificar estado del envío';
+  }
+}
+
 function agregarConcepto(desc = '', monto = '') {
   const row = document.createElement('div');
   row.className = 'concepto-row';
@@ -252,14 +350,28 @@ async function crearTicket() {
   $('btnCrear').disabled = true;
   $('btnCrear').textContent = 'Guardando...';
   try {
-    const result = await callSheet(data);
+    const requestHash = await calcularHuellaSolicitud(data);
+    let pending = leerEnvioPendiente();
+    if (pending && pending.requestHash !== requestHash) {
+      throw new Error('Hay otro envío pendiente con datos distintos. Verifica su estado antes de cambiar o crear un ticket.');
+    }
+    if (!pending) {
+      pending = { requestId: crearIdSolicitud(), requestHash };
+      localStorage.setItem(PENDING_CREATE_KEY, JSON.stringify(pending));
+      actualizarAvisoEnvioPendiente();
+    }
+
+    const result = await callSheet({ ...data, requestId: pending.requestId, requestHash: pending.requestHash });
     if (!result.success) throw new Error(result.error || 'No se pudo guardar');
+    localStorage.removeItem(PENDING_CREATE_KEY);
+    actualizarAvisoEnvioPendiente();
     currentFolio = result.folio;
     currentTicketData = { ...data, folio: result.folio, conceptos, entregado: false };
     renderPreview(currentTicketData);
     $('clearFormButton').hidden = false;
   } catch (error) {
-    alert(`No se pudo guardar: ${error.message}`);
+    actualizarAvisoEnvioPendiente();
+    alert(`No se pudo guardar: ${error.message}\nSi hubo un error de conexión, verifica o reintenta el mismo envío antes de cambiar sus datos.`);
   } finally {
     $('btnCrear').disabled = false;
     $('btnCrear').textContent = 'Generar comprobante';
@@ -278,8 +390,10 @@ async function guardarCambiosTicket() {
 
   const monto = conceptos.reduce((total, item) => total + item.monto, 0);
   const anticipo = parseFloat($('r-anticipo').value) || 0;
+  const row = deliveryResults.find((item) => String(item.Folio) === String(folio));
+  const status = row && String(row.Entregado).toLowerCase() === 'si' ? 'Si' : 'No';
   const payload = {
-    fecha: new Date().toLocaleDateString('es-MX'),
+    fecha: row && row['Fecha recibido'] ? row['Fecha recibido'] : '',
     cliente,
     telefono: $('r-telefono').value.trim(),
     tipo: $('r-tipo').value,
@@ -291,19 +405,16 @@ async function guardarCambiosTicket() {
     conceptos,
     monto,
     anticipo,
-    saldo: monto - anticipo
+    saldo: status === 'Si' ? 0 : Math.max(monto - anticipo, 0)
   };
 
   $('btnCrear').disabled = true;
   $('btnCrear').textContent = 'Guardando cambios...';
 
   try {
-    const row = deliveryResults.find((item) => String(item.Folio) === String(folio));
-    const status = row && String(row.Entregado).toLowerCase() === 'si' ? 'Si' : 'No';
     const result = await callSheet({
       action: 'update',
       folio,
-      fecha: payload.fecha,
       cliente: payload.cliente,
       telefono: payload.telefono,
       tipo: payload.tipo,
@@ -321,6 +432,19 @@ async function guardarCambiosTicket() {
     });
 
     if (!result.success) throw new Error(result.error || 'No se pudo actualizar');
+
+    const verification = await callSheet({ action: 'get', query: folio });
+    if (!verification.success) throw new Error('Se envió la actualización, pero no se pudo verificar el resultado en Google Sheets.');
+    const savedRow = (verification.data || []).find((item) => String(item.Folio) === String(folio));
+    if (!savedRow) throw new Error('Se envió la actualización, pero no se encontró el mismo folio al verificar Google Sheets.');
+    if (
+      String(savedRow.Conceptos || '') !== payload.conceptosText ||
+      Number(savedRow['Monto total']) !== payload.monto ||
+      Number(savedRow['Saldo pendiente']) !== payload.saldo ||
+      String(savedRow.Entregado).toLowerCase() !== status.toLowerCase()
+    ) {
+      throw new Error('Google Sheets no refleja los conceptos, montos o estado enviados. Verifica la implementación de Apps Script y vuelve a consultar el folio.');
+    }
 
     const updated = {
       ...row,

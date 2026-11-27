@@ -32,11 +32,15 @@ Las credenciales están en `js/app.js`. Este login solo controla el acceso de la
 ## Paso 1 — Crea la hoja
 1. Ve a https://sheets.google.com y crea una hoja nueva.
 2. Ponle de nombre a la pestaña inferior exactamente: `Tickets`
-3. En la fila 1, pega estos encabezados, uno por columna (de A a O):
+3. En la fila 1, pega estos encabezados, uno por columna (de A a R):
 
 ```
-Folio | Fecha recibido | Cliente | Telefono | Tipo de equipo | Marca | Modelo | Enciende | Falla reportada | Conceptos | Monto total | Anticipo | Saldo pendiente | Entregado | Fecha de entrega
+Folio | Fecha recibido | Cliente | Telefono | Tipo de equipo | Marca | Modelo | Enciende | Falla reportada | Conceptos | Monto total | Anticipo | Saldo pendiente | Entregado | Fecha de entrega | Clave de solicitud | Huella de solicitud | Estado de solicitud
 ```
+
+Si la hoja ya existe, conserva sus columnas A:O y agrega en P1, Q1 y R1 los encabezados `Clave de solicitud`, `Huella de solicitud` y `Estado de solicitud`. Estas columnas permiten reconocer reintentos y descartar de forma segura una solicitud pendiente sin almacenar datos del cliente en el navegador. Las filas de cancelación guardan solo metadatos en P:R y no tienen folio, por lo que no aparecen en las búsquedas de tickets.
+
+Los tickets nuevos usan folios con el formato `yyMMdd-HHmmss-XXXXXXXXXXXX`; los folios existentes se conservan.
 
 ## Paso 2 — Agrega el script
 1. En tu hoja, ve a **Extensiones > Apps Script**
@@ -44,7 +48,7 @@ Folio | Fecha recibido | Cliente | Telefono | Tipo de equipo | Marca | Modelo | 
 3. Pega exactamente el código de la sección "CÓDIGO" (más abajo)
 4. Guarda (Ctrl+S). Ponle un nombre al proyecto, ej. "Huntech Tickets"
 
-**IMPORTANTE:** esta versión usa peticiones **GET con JSONP**. Esto evita el bloqueo CORS que puede ocurrir cuando GitHub Pages intenta leer directamente la respuesta de Apps Script.
+**IMPORTANTE:** esta versión usa peticiones **GET con JSONP**. Esto evita el bloqueo CORS que puede ocurrir cuando GitHub Pages intenta leer directamente la respuesta de Apps Script. Los envíos tienen una clave y una huella SHA-256: si se pierde la respuesta después de agregar la fila, un reintento devuelve el mismo folio en vez de crear otra fila.
 
 ## Paso 3 — Publica el script como aplicación web
 1. Botón azul **Implementar > Nueva implementación**
@@ -65,7 +69,14 @@ Antes de usar el formulario, pega la URL (termina en `/exec`) en una pestaña nu
 1. Abre el sistema de comprobantes en `https://tu-usuario.github.io/huntech-comprobantes/tickets.html`
 2. Pega la URL en el campo de configuración de arriba
 3. Pulsa **Guardar** y después **Probar conexión**. Debe aparecer "Conexión correcta con Google Sheets."
-4. Listo
+4. Publica también los cambios de `tickets.html` y `js/app.js` en la rama/carpeta configuradas en GitHub Pages. Después recarga la página de comprobantes para usar la versión actualizada.
+5. Listo
+
+### Reintentos después de un error
+
+Si se pierde la respuesta del servidor, no vuelvas a capturar un ticket distinto todavía. El formulario conserva localmente solo la clave aleatoria y la huella del envío, no los datos del cliente. Vuelve a ingresar exactamente los mismos datos y reintenta, o usa **Verificar estado del envío** después de recargar la página. Si Apps Script encuentra la fila, devuelve el folio existente; si confirma que no existe, libera el intento pendiente.
+
+Editar un ticket actualiza la fila del mismo folio. Después de guardar, la página vuelve a consultar Google Sheets y muestra un error si el concepto, el monto o el estado no coinciden con lo enviado. Editar no cambia la fecha original de recepción.
 
 ### Si aparece "No se pudo conectar"
 
@@ -86,23 +97,67 @@ function doGet(e) {
   var action = params.action;
   var callback = params.callback;
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Tickets");
+  if (!sheet) return respond({ success: false, error: "No se encontró la pestaña Tickets" }, callback);
 
   if (!action) {
     return respond({ status: "ok" }, callback);
   }
 
   if (action === "create") {
-    var folio = Utilities.formatDate(new Date(), "America/Mexico_City", "yyMMdd-HHmmss");
-    var monto = parseFloat(params.monto) || 0;
-    var anticipo = parseFloat(params.anticipo) || 0;
-    var saldo = monto - anticipo;
-    sheet.appendRow([
-      folio, params.fecha, params.cliente, params.telefono, params.tipo,
-      params.marca, params.modelo, params.enciende, params.falla,
-      params.conceptosText, monto, anticipo, saldo,
-      "No", ""
-    ]);
-    return respond({ success: true, folio: folio }, callback);
+    if (!validRequest(params)) return respond({ success: false, error: "Clave o huella de solicitud inválida" }, callback);
+    return withRequestLock(function() {
+      var existingRow = findRequestRow(sheet, params.requestId);
+      if (existingRow) {
+        var storedHash = String(sheet.getRange(existingRow, 17).getValue());
+        var storedStatus = String(sheet.getRange(existingRow, 18).getValue());
+        if (storedHash !== params.requestHash) {
+          return respond({ success: false, error: "La clave de solicitud ya existe con datos distintos" }, callback);
+        }
+        if (storedStatus === "cancelled") {
+          return respond({ success: false, error: "Este intento ya fue resuelto como no guardado; inicia una solicitud nueva" }, callback);
+        }
+        if (storedStatus !== "created") return respond({ success: false, error: "El estado de la solicitud guardada no es válido" }, callback);
+        return respond({ success: true, folio: sheet.getRange(existingRow, 1).getValue(), duplicate: true }, callback);
+      }
+
+      var folio = Utilities.formatDate(new Date(), "America/Mexico_City", "yyMMdd-HHmmss") + "-" + params.requestId.substring(0, 12).toUpperCase();
+      var monto = parseFloat(params.monto) || 0;
+      var anticipo = parseFloat(params.anticipo) || 0;
+      var saldo = Math.max(monto - anticipo, 0);
+      sheet.appendRow([
+        folio, params.fecha, params.cliente, params.telefono, params.tipo,
+        params.marca, params.modelo, params.enciende, params.falla,
+        params.conceptosText, monto, anticipo, saldo,
+        "No", "", params.requestId, params.requestHash, "created"
+      ]);
+      SpreadsheetApp.flush();
+      return respond({ success: true, folio: folio }, callback);
+    });
+  }
+
+  if (action === "checkCreate") {
+    if (!validRequest(params)) return respond({ success: false, error: "Clave o huella de solicitud inválida" }, callback);
+    return withRequestLock(function() {
+      var row = findRequestRow(sheet, params.requestId);
+      if (!row) {
+        sheet.appendRow([
+          "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+          params.requestId, params.requestHash, "cancelled"
+        ]);
+        SpreadsheetApp.flush();
+        return respond({ success: true, exists: false }, callback);
+      }
+      var storedHash = String(sheet.getRange(row, 17).getValue());
+      var storedStatus = String(sheet.getRange(row, 18).getValue());
+      if (storedHash !== params.requestHash) {
+        return respond({ success: false, error: "La clave de solicitud existe con datos distintos" }, callback);
+      }
+      if (storedStatus === "cancelled") {
+        return respond({ success: true, exists: false }, callback);
+      }
+      if (storedStatus !== "created") return respond({ success: false, error: "El estado de la solicitud guardada no es válido" }, callback);
+      return respond({ success: true, exists: true, folio: sheet.getRange(row, 1).getValue() }, callback);
+    });
   }
 
   if (action === "deliver") {
@@ -117,20 +172,23 @@ function doGet(e) {
   if (action === "update") {
     var row = findRow(sheet, params.folio);
     if (!row) return respond({ success: false, error: "Folio no encontrado" }, callback);
-    sheet.getRange(row, 2).setValue(params.fecha || sheet.getRange(row, 2).getValue());
-    sheet.getRange(row, 3).setValue(params.cliente || sheet.getRange(row, 3).getValue());
-    sheet.getRange(row, 4).setValue(params.telefono || sheet.getRange(row, 4).getValue());
-    sheet.getRange(row, 5).setValue(params.tipo || sheet.getRange(row, 5).getValue());
-    sheet.getRange(row, 6).setValue(params.marca || sheet.getRange(row, 6).getValue());
-    sheet.getRange(row, 7).setValue(params.modelo || sheet.getRange(row, 7).getValue());
-    sheet.getRange(row, 8).setValue(params.enciende || sheet.getRange(row, 8).getValue());
-    sheet.getRange(row, 9).setValue(params.falla || sheet.getRange(row, 9).getValue());
-    sheet.getRange(row, 10).setValue(params.conceptosText || sheet.getRange(row, 10).getValue());
-    sheet.getRange(row, 11).setValue(parseFloat(params.monto) || 0);
-    sheet.getRange(row, 12).setValue(parseFloat(params.anticipo) || 0);
-    sheet.getRange(row, 13).setValue((parseFloat(params.monto) || 0) - (parseFloat(params.anticipo) || 0));
-    sheet.getRange(row, 14).setValue(params.entregado || "No");
-    if (params.fechaEntrega) sheet.getRange(row, 15).setValue(params.fechaEntrega);
+    var entregado = String(params.entregado || "No").toLowerCase() === "si" ? "Si" : "No";
+    var monto = parseFloat(params.monto) || 0;
+    var anticipo = parseFloat(params.anticipo) || 0;
+    sheet.getRange(row, 3).setValue(params.cliente);
+    sheet.getRange(row, 4).setValue(params.telefono);
+    sheet.getRange(row, 5).setValue(params.tipo);
+    sheet.getRange(row, 6).setValue(params.marca);
+    sheet.getRange(row, 7).setValue(params.modelo);
+    sheet.getRange(row, 8).setValue(params.enciende);
+    sheet.getRange(row, 9).setValue(params.falla);
+    sheet.getRange(row, 10).setValue(params.conceptosText);
+    sheet.getRange(row, 11).setValue(monto);
+    sheet.getRange(row, 12).setValue(anticipo);
+    sheet.getRange(row, 13).setValue(entregado === "Si" ? 0 : Math.max(monto - anticipo, 0));
+    sheet.getRange(row, 14).setValue(entregado);
+    sheet.getRange(row, 15).setValue(params.fechaEntrega || "");
+    SpreadsheetApp.flush();
     return respond({ success: true }, callback);
   }
 
@@ -155,7 +213,7 @@ function findRows(sheet, query) {
   var search = normalize(query);
   var rows = [];
   for (var i = 1; i < values.length; i++) {
-    if ([values[i][0], values[i][2], values[i][3]].some(function(value) {
+    if (values[i][0] && [values[i][0], values[i][2], values[i][3]].some(function(value) {
       return normalize(value).indexOf(search) !== -1;
     })) rows.push(i + 1);
   }
@@ -163,8 +221,38 @@ function findRows(sheet, query) {
 }
 
 function findRow(sheet, query) {
-  var rows = findRows(sheet, query);
-  return rows.length ? rows[0] : null;
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+  var folios = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+  for (var i = 0; i < folios.length; i++) {
+    if (String(folios[i][0]).trim() === String(query || "").trim()) return i + 2;
+  }
+  return null;
+}
+
+function findRequestRow(sheet, requestId) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+  var requestIds = sheet.getRange(2, 16, lastRow - 1, 1).getValues();
+  for (var i = 0; i < requestIds.length; i++) {
+    if (String(requestIds[i][0]) === requestId) return i + 2;
+  }
+  return null;
+}
+
+function validRequest(params) {
+  return /^[0-9a-f]{32}$/.test(params.requestId || "") &&
+    /^[0-9a-f]{64}$/.test(params.requestHash || "");
+}
+
+function withRequestLock(callback) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(8000);
+  try {
+    return callback();
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function normalize(value) {
