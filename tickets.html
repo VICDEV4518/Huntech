@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Huntech | Comprobantes de servicio</title>
+  <title>Huntech | Comprobantes</title>
   <link rel="stylesheet" href="css/styles.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 </head>
@@ -20,7 +20,7 @@
         </div>
       </div>
       <h1>Comprobantes</h1>
-      <p class="login-copy">Gestiona cada servicio desde la recepción hasta la entrega, en un solo lugar.</p>
+      <p class="login-copy">Gestiona servicios técnicos y pedidos de piezas desde la recepción hasta la entrega.</p>
       <form id="loginForm" class="login-form">
         <label for="loginUser">Usuario</label>
         <input id="loginUser" name="username" autocomplete="username" required placeholder="tecnico o administrador">
@@ -34,8 +34,8 @@
     <section class="app-shell" id="appShell" hidden>
       <header class="app-header">
         <div>
-          <p class="eyebrow">Huntech servicio técnico</p>
-          <h1>Comprobantes de servicio</h1>
+          <p class="eyebrow">Huntech · servicios y pedidos</p>
+          <h1>Comprobantes</h1>
           <p class="subtitle">Recibir y cotizar <span aria-hidden="true">→</span> entregar</p>
         </div>
         <div class="user-area">
@@ -70,22 +70,43 @@
           <label for="r-telefono">Teléfono</label>
           <input id="r-telefono" type="tel" placeholder="Opcional">
 
-          <p class="section-label">Equipo</p>
-          <div class="form-grid">
-            <div><label for="r-tipo">Tipo de equipo</label><select id="r-tipo"><option>Laptop</option><option>PC de escritorio</option><option>Impresora</option><option>Consola</option></select></div>
-            <div><label for="r-enciende">Enciende</label><select id="r-enciende"><option>Si</option><option>No</option></select></div>
-            <div><label for="r-marca">Marca</label><input id="r-marca" placeholder="Ej: HP"></div>
-            <div><label for="r-modelo">Modelo</label><input id="r-modelo" placeholder="Ej: Pavilion 15"></div>
-          </div>
-          <label for="r-falla">Falla reportada</label>
-          <textarea id="r-falla" placeholder="Qué reporta el cliente"></textarea>
-          <p class="hint">Se guarda en Google Sheets y no aparece en el comprobante del cliente.</p>
+          <label for="r-contenido">Contenido del ticket *</label>
+          <select id="r-contenido">
+            <option value="equipo">Equipo</option>
+            <option value="piezas">Pieza/accesorio</option>
+            <option value="mixto">Equipo + piezas/accesorios</option>
+          </select>
 
-          <p class="section-label">Servicio</p>
-          <label>Conceptos del servicio *</label>
-          <div id="conceptosList"></div>
-          <button type="button" class="secondary-button full-button" id="addConceptButton">+ Agregar concepto</button>
-          <p class="error" id="err-r-concepto" hidden>Agrega al menos un concepto con monto.</p>
+          <section id="equipmentFields">
+            <p class="section-label">Equipo</p>
+            <div class="form-grid">
+              <div><label for="r-tipo">Tipo de equipo</label><select id="r-tipo"><option>Laptop</option><option>PC de escritorio</option><option>Impresora</option><option>Consola</option></select></div>
+              <div><label for="r-enciende">Enciende</label><select id="r-enciende"><option>Si</option><option>No</option></select></div>
+              <div><label for="r-marca">Marca</label><input id="r-marca" placeholder="Ej: HP"></div>
+              <div><label for="r-modelo">Modelo</label><input id="r-modelo" placeholder="Ej: Pavilion 15"></div>
+            </div>
+            <label for="r-falla">Falla reportada</label>
+            <textarea id="r-falla" placeholder="Qué reporta el cliente"></textarea>
+            <p class="hint">Se guarda en Google Sheets y no aparece en el comprobante del cliente.</p>
+          </section>
+
+          <section id="partsFields" hidden>
+            <p class="section-label">Piezas y accesorios</p>
+            <div id="piezasList"></div>
+            <button type="button" class="secondary-button full-button" id="addPartButton">+ Agregar pieza/accesorio</button>
+            <label for="r-monto-piezas">Monto total de piezas *</label>
+            <input id="r-monto-piezas" type="number" min="0" step="0.01" placeholder="0.00">
+            <p class="error" id="err-r-piezas" hidden>Agrega al menos una pieza o accesorio.</p>
+            <p class="error" id="err-r-monto-piezas" hidden>Ingresa el monto total de las piezas.</p>
+          </section>
+
+          <section id="serviceFields">
+            <p class="section-label">Servicio</p>
+            <label>Conceptos del servicio *</label>
+            <div id="conceptosList"></div>
+            <button type="button" class="secondary-button full-button" id="addConceptButton">+ Agregar concepto</button>
+            <p class="error" id="err-r-concepto" hidden>Agrega al menos un concepto con monto.</p>
+          </section>
           <div class="total-line"><span>Monto total</span><strong id="montoTotalDisplay">$0.00</strong></div>
           <label for="r-anticipo">Anticipo</label>
           <input id="r-anticipo" type="number" min="0" step="0.01" placeholder="0.00">

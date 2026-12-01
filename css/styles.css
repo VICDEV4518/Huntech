@@ -69,6 +69,7 @@ textarea { min-height:74px; resize:vertical; }
 .error { margin:2px 0 4px; color:#b3261e; font-size:12px; }
 .success { color:var(--green); font-size:12px; }
 .concepto-row { display:grid; grid-template-columns:2fr 1fr 28px; gap:8px; margin:4px 0; align-items:center; }
+.pieza-row { display:grid; grid-template-columns:1.5fr 1fr 28px; gap:8px; margin:4px 0; align-items:center; }
 .remove-btn { border:0; color:#b3261e; background:none; font-size:20px; }
 .search-row .primary-button { margin:0; }
 .delivery-filter { display:flex; gap:6px; margin-top:12px; }
@@ -104,7 +105,7 @@ textarea { min-height:74px; resize:vertical; }
 .footer-note small { color:#7a817d; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
 #r-preview > .download-wrap { display:grid; justify-items:center; gap:8px; margin-top:10px; }
 #r-preview > .download-wrap button { width:min(100%, 300px); }
-@media (max-width:600px) { .page-shell { width:min(100% - 20px, 820px); padding-top:38px; }.login-panel { padding:30px 22px; }.app-header { align-items:flex-start; flex-direction:column; gap:14px; }.user-area { width:100%; justify-content:space-between; }.card { padding:17px; }.form-grid { grid-template-columns:1fr; }.concepto-row { grid-template-columns:1.5fr 1fr 24px; }.config-row,.search-row { align-items:stretch; }.config-row { flex-direction:column; } }
+@media (max-width:600px) { .page-shell { width:min(100% - 20px, 820px); padding-top:38px; }.login-panel { padding:30px 22px; }.app-header { align-items:flex-start; flex-direction:column; gap:14px; }.user-area { width:100%; justify-content:space-between; }.card { padding:17px; }.form-grid { grid-template-columns:1fr; }.concepto-row { grid-template-columns:1.5fr 1fr 24px; }.pieza-row { grid-template-columns:1.5fr 1fr 24px; }.config-row,.search-row { align-items:stretch; }.config-row { flex-direction:column; } }
 @keyframes panel-enter { from { opacity:0; transform:translateY(18px) scale(.98); } to { opacity:1; transform:none; } }
 @keyframes fade-rise { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:none; } }
 @keyframes orbit-float { 0%,100% { transform:translate(0,0) rotate(0); } 50% { transform:translate(-9px,8px) rotate(9deg); } }

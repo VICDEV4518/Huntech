@@ -10,6 +10,7 @@ let currentTicketData = null;
 let deliveryFilter = 'pendientes';
 let deliveryResults = [];
 const PENDING_CREATE_KEY = 'huntech-pending-create';
+const SHEET_API_VERSION = 2;
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(n);
@@ -24,6 +25,9 @@ function init() {
   $('testUrlButton').addEventListener('click', probarConexion);
   $('checkPendingCreateButton').addEventListener('click', verificarEnvioPendiente);
   $('addConceptButton').addEventListener('click', () => agregarConcepto());
+  $('addPartButton').addEventListener('click', () => agregarPieza());
+  $('r-contenido').addEventListener('change', actualizarCamposTicket);
+  $('r-monto-piezas').addEventListener('input', actualizarTotal);
   $('clearFormButton').addEventListener('click', limpiarFormulario);
   $('ticketForm').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -42,6 +46,8 @@ function init() {
   const savedUser = sessionStorage.getItem('huntech-user');
   if (savedUser && USERS[savedUser]) showApp(savedUser);
   agregarConcepto();
+  agregarPieza();
+  actualizarCamposTicket();
   actualizarAvisoEnvioPendiente();
 }
 
@@ -117,7 +123,7 @@ async function probarConexion() {
   button.disabled = true;
   button.textContent = 'Probando...';
   try {
-    await callSheet({});
+    validarVersionSheet(await callSheet({}));
     $('configStatus').textContent = 'Conexión correcta con Google Sheets.';
     $('configBox').classList.add('connected');
   } catch (error) {
@@ -126,6 +132,12 @@ async function probarConexion() {
   } finally {
     button.disabled = false;
     button.textContent = 'Probar conexión';
+  }
+}
+
+function validarVersionSheet(result) {
+  if (Number(result.version) !== SHEET_API_VERSION || result.schemaReady !== true) {
+    throw new Error('Actualiza el código de Apps Script y agrega las columnas S:U para guardar el detalle de piezas.');
   }
 }
 
@@ -177,8 +189,9 @@ async function calcularHuellaSolicitud(data) {
   }
 
   const contenido = JSON.stringify([
-    data.cliente, data.telefono, data.tipo, data.marca, data.modelo,
-    data.enciende, data.falla, data.conceptosText, Number(data.monto), Number(data.anticipo)
+    data.cliente, data.telefono, data.tipoTicket, data.tipo, data.marca, data.modelo,
+    data.enciende, data.falla, data.conceptosText, data.piezasText,
+    Number(data.montoPiezas), Number(data.monto), Number(data.anticipo)
   ]);
   const bytes = new TextEncoder().encode(contenido);
   const digest = await window.crypto.subtle.digest('SHA-256', bytes);
@@ -267,6 +280,21 @@ function agregarConcepto(desc = '', monto = '') {
   actualizarTotal();
 }
 
+function agregarPieza(desc = '', modelo = '') {
+  const row = document.createElement('div');
+  row.className = 'pieza-row';
+  row.innerHTML = `<input type="text" class="pieza-desc" placeholder="Ej: Cargador" value="${escapeHtml(desc)}" aria-label="Pieza o accesorio"><input type="text" class="pieza-modelo" placeholder="Modelo (opcional)" value="${escapeHtml(modelo)}" aria-label="Modelo de la pieza"><button type="button" class="remove-btn" aria-label="Quitar pieza">×</button>`;
+  row.querySelector('.remove-btn').addEventListener('click', () => { row.remove(); actualizarTotal(); });
+  $('piezasList').appendChild(row);
+}
+
+function getPiezas() {
+  return [...document.querySelectorAll('.pieza-row')].map((row) => ({
+    desc: row.querySelector('.pieza-desc').value.trim(),
+    modelo: row.querySelector('.pieza-modelo').value.trim()
+  })).filter((item) => item.desc);
+}
+
 function getConceptos() {
   return [...document.querySelectorAll('.concepto-row')].map((row) => ({
     desc: row.querySelector('.concepto-desc').value.trim(),
@@ -275,7 +303,20 @@ function getConceptos() {
 }
 
 function actualizarTotal() {
-  $('montoTotalDisplay').textContent = fmt(getConceptos().reduce((total, item) => total + item.monto, 0));
+  const tipoTicket = $('r-contenido').value;
+  const conceptosTotal = tipoTicket === 'piezas' ? 0 : getConceptos().reduce((total, item) => total + item.monto, 0);
+  const piezasTotal = tipoTicket === 'equipo' ? 0 : parseFloat($('r-monto-piezas').value) || 0;
+  $('montoTotalDisplay').textContent = fmt(conceptosTotal + piezasTotal);
+}
+
+function actualizarCamposTicket() {
+  const contenido = $('r-contenido').value;
+  const incluyeEquipo = contenido !== 'piezas';
+  const incluyePiezas = contenido !== 'equipo';
+  $('equipmentFields').hidden = !incluyeEquipo;
+  $('serviceFields').hidden = !incluyeEquipo;
+  $('partsFields').hidden = !incluyePiezas;
+  actualizarTotal();
 }
 
 function parseConceptosText(text = '') {
@@ -289,11 +330,30 @@ function parseConceptosText(text = '') {
   }).filter((item) => item.desc && item.monto > 0);
 }
 
+function parsePiezasText(text = '') {
+  if (!text) return [];
+  let piezas;
+  try {
+    piezas = JSON.parse(text);
+  } catch (error) {
+    throw new Error('El detalle de piezas guardado no tiene un formato válido.');
+  }
+  if (!Array.isArray(piezas) || piezas.some((item) => !item || typeof item.desc !== 'string' || typeof item.modelo !== 'string')) {
+    throw new Error('El detalle de piezas guardado no tiene un formato válido.');
+  }
+  return piezas.filter((item) => item.desc.trim()).map((item) => ({
+    desc: item.desc.trim(),
+    modelo: item.modelo.trim()
+  }));
+}
+
 function normalizeTicketData(data = {}) {
   const conceptos = Array.isArray(data.conceptos) && data.conceptos.length
     ? data.conceptos
     : parseConceptosText(data['Conceptos'] || data.conceptosText || '');
-  const monto = Number(data['Monto total'] ?? data.monto ?? conceptos.reduce((total, item) => total + Number(item.monto || 0), 0) ?? 0) || 0;
+  const piezas = Array.isArray(data.piezas) ? data.piezas : parsePiezasText(data['Detalle de piezas'] || data.piezasText || '');
+  const montoPiezas = Number(data['Monto de piezas'] ?? data.montoPiezas ?? 0) || 0;
+  const monto = Number(data['Monto total'] ?? data.monto ?? (conceptos.reduce((total, item) => total + Number(item.monto || 0), 0) + montoPiezas)) || 0;
   const anticipo = Number(data['Anticipo'] ?? data.anticipo ?? 0) || 0;
   const entregado = String(data.Entregado ?? data.entregado ?? 'No').toLowerCase() === 'si';
   const saldo = entregado ? 0 : Math.max(monto - anticipo, 0);
@@ -303,12 +363,15 @@ function normalizeTicketData(data = {}) {
     fecha: data['Fecha recibido'] || data.fecha || '',
     cliente: data.Cliente || data.cliente || '',
     telefono: data.Telefono || data.telefono || '',
+    tipoTicket: data['Tipo de ticket'] || data.tipoTicket || 'equipo',
     tipo: data['Tipo de equipo'] || data.tipo || '',
     marca: data.Marca || data.marca || '',
     modelo: data.Modelo || data.modelo || '',
     enciende: data.Enciende || data.enciende || '',
     falla: data['Falla reportada'] || data.falla || '',
     conceptos,
+    piezas,
+    montoPiezas,
     monto,
     anticipo,
     saldo,
@@ -317,32 +380,57 @@ function normalizeTicketData(data = {}) {
   };
 }
 
+function ticketIncluyeEquipo(ticket) {
+  return ticket.tipoTicket !== 'piezas';
+}
+
+function ticketIncluyePiezas(ticket) {
+  return ticket.tipoTicket === 'piezas' || ticket.tipoTicket === 'mixto';
+}
+
 function getTicketBalanceLabel(ticket) {
   if (ticket.entregado || Number(ticket.saldo || 0) <= 0) return 'Pagado / Liquidado';
   return 'Saldo pendiente';
 }
 
+function validarFormularioTicket(cliente, conceptos, piezas, tipoTicket, montoPiezas) {
+  const incluyeEquipo = tipoTicket !== 'piezas';
+  const incluyePiezas = tipoTicket !== 'equipo';
+  $('err-r-cliente').hidden = Boolean(cliente);
+  $('err-r-concepto').hidden = !incluyeEquipo || conceptos.length > 0;
+  $('err-r-piezas').hidden = !incluyePiezas || piezas.length > 0;
+  $('err-r-monto-piezas').hidden = !incluyePiezas || montoPiezas > 0;
+  $('err-r-conexion').hidden = Boolean(sheetUrl);
+  return Boolean(cliente) && (!incluyeEquipo || conceptos.length > 0) &&
+    (!incluyePiezas || (piezas.length > 0 && montoPiezas > 0)) && Boolean(sheetUrl);
+}
+
 async function crearTicket() {
   const cliente = $('r-cliente').value.trim();
-  const conceptos = getConceptos();
-  $('err-r-cliente').hidden = Boolean(cliente);
-  $('err-r-concepto').hidden = conceptos.length > 0;
-  $('err-r-conexion').hidden = Boolean(sheetUrl);
-  if (!cliente || !conceptos.length || !sheetUrl) return;
+  const tipoTicket = $('r-contenido').value;
+  const incluyeEquipo = tipoTicket !== 'piezas';
+  const incluyePiezas = tipoTicket !== 'equipo';
+  const conceptos = incluyeEquipo ? getConceptos() : [];
+  const piezas = incluyePiezas ? getPiezas() : [];
+  const montoPiezas = incluyePiezas ? parseFloat($('r-monto-piezas').value) || 0 : 0;
+  if (!validarFormularioTicket(cliente, conceptos, piezas, tipoTicket, montoPiezas)) return;
 
-  const monto = conceptos.reduce((total, item) => total + item.monto, 0);
+  const monto = conceptos.reduce((total, item) => total + item.monto, montoPiezas);
   const anticipo = parseFloat($('r-anticipo').value) || 0;
   const data = {
     action: 'create',
     fecha: new Date().toLocaleDateString('es-MX'),
     cliente,
     telefono: $('r-telefono').value.trim(),
-    tipo: $('r-tipo').value,
-    marca: $('r-marca').value.trim(),
-    modelo: $('r-modelo').value.trim(),
-    enciende: $('r-enciende').value,
-    falla: $('r-falla').value.trim(),
+    tipoTicket,
+    tipo: incluyeEquipo ? $('r-tipo').value : '',
+    marca: incluyeEquipo ? $('r-marca').value.trim() : '',
+    modelo: incluyeEquipo ? $('r-modelo').value.trim() : '',
+    enciende: incluyeEquipo ? $('r-enciende').value : '',
+    falla: incluyeEquipo ? $('r-falla').value.trim() : '',
     conceptosText: conceptos.map((item) => `${item.desc}: ${fmt(item.monto)}`).join(' | '),
+    piezasText: JSON.stringify(piezas),
+    montoPiezas,
     monto,
     anticipo
   };
@@ -350,6 +438,7 @@ async function crearTicket() {
   $('btnCrear').disabled = true;
   $('btnCrear').textContent = 'Guardando...';
   try {
+    validarVersionSheet(await callSheet({}));
     const requestHash = await calcularHuellaSolicitud(data);
     let pending = leerEnvioPendiente();
     if (pending && pending.requestHash !== requestHash) {
@@ -366,7 +455,7 @@ async function crearTicket() {
     localStorage.removeItem(PENDING_CREATE_KEY);
     actualizarAvisoEnvioPendiente();
     currentFolio = result.folio;
-    currentTicketData = { ...data, folio: result.folio, conceptos, entregado: false };
+    currentTicketData = { ...data, folio: result.folio, conceptos, piezas, entregado: false };
     renderPreview(currentTicketData);
     $('clearFormButton').hidden = false;
   } catch (error) {
@@ -381,14 +470,16 @@ async function crearTicket() {
 async function guardarCambiosTicket() {
   const folio = $('btnCrear').dataset.editFolio;
   const cliente = $('r-cliente').value.trim();
-  const conceptos = getConceptos();
+  const tipoTicket = $('r-contenido').value;
+  const incluyeEquipo = tipoTicket !== 'piezas';
+  const incluyePiezas = tipoTicket !== 'equipo';
+  const conceptos = incluyeEquipo ? getConceptos() : [];
+  const piezas = incluyePiezas ? getPiezas() : [];
+  const montoPiezas = incluyePiezas ? parseFloat($('r-monto-piezas').value) || 0 : 0;
 
-  $('err-r-cliente').hidden = Boolean(cliente);
-  $('err-r-concepto').hidden = conceptos.length > 0;
-  $('err-r-conexion').hidden = Boolean(sheetUrl);
-  if (!cliente || !conceptos.length || !sheetUrl || !folio) return;
+  if (!validarFormularioTicket(cliente, conceptos, piezas, tipoTicket, montoPiezas) || !folio) return;
 
-  const monto = conceptos.reduce((total, item) => total + item.monto, 0);
+  const monto = conceptos.reduce((total, item) => total + item.monto, montoPiezas);
   const anticipo = parseFloat($('r-anticipo').value) || 0;
   const row = deliveryResults.find((item) => String(item.Folio) === String(folio));
   const status = row && String(row.Entregado).toLowerCase() === 'si' ? 'Si' : 'No';
@@ -396,13 +487,17 @@ async function guardarCambiosTicket() {
     fecha: row && row['Fecha recibido'] ? row['Fecha recibido'] : '',
     cliente,
     telefono: $('r-telefono').value.trim(),
-    tipo: $('r-tipo').value,
-    marca: $('r-marca').value.trim(),
-    modelo: $('r-modelo').value.trim(),
-    enciende: $('r-enciende').value,
-    falla: $('r-falla').value.trim(),
+    tipoTicket,
+    tipo: incluyeEquipo ? $('r-tipo').value : '',
+    marca: incluyeEquipo ? $('r-marca').value.trim() : '',
+    modelo: incluyeEquipo ? $('r-modelo').value.trim() : '',
+    enciende: incluyeEquipo ? $('r-enciende').value : '',
+    falla: incluyeEquipo ? $('r-falla').value.trim() : '',
     conceptosText: conceptos.map((item) => `${item.desc}: ${fmt(item.monto)}`).join(' | '),
+    piezasText: JSON.stringify(piezas),
     conceptos,
+    piezas,
+    montoPiezas,
     monto,
     anticipo,
     saldo: status === 'Si' ? 0 : Math.max(monto - anticipo, 0)
@@ -412,11 +507,13 @@ async function guardarCambiosTicket() {
   $('btnCrear').textContent = 'Guardando cambios...';
 
   try {
+    validarVersionSheet(await callSheet({}));
     const result = await callSheet({
       action: 'update',
       folio,
       cliente: payload.cliente,
       telefono: payload.telefono,
+      tipoTicket: payload.tipoTicket,
       tipo: payload.tipo,
       marca: payload.marca,
       modelo: payload.modelo,
@@ -424,6 +521,8 @@ async function guardarCambiosTicket() {
       falla: payload.falla,
       conceptosText: payload.conceptosText,
       conceptos: JSON.stringify(payload.conceptos),
+      piezasText: payload.piezasText,
+      montoPiezas: payload.montoPiezas,
       monto: payload.monto,
       anticipo: payload.anticipo,
       saldo: payload.saldo,
@@ -439,6 +538,9 @@ async function guardarCambiosTicket() {
     if (!savedRow) throw new Error('Se envió la actualización, pero no se encontró el mismo folio al verificar Google Sheets.');
     if (
       String(savedRow.Conceptos || '') !== payload.conceptosText ||
+      String(savedRow['Tipo de ticket'] || '') !== payload.tipoTicket ||
+      String(savedRow['Detalle de piezas'] || '') !== payload.piezasText ||
+      Number(savedRow['Monto de piezas'] || 0) !== payload.montoPiezas ||
       Number(savedRow['Monto total']) !== payload.monto ||
       Number(savedRow['Saldo pendiente']) !== payload.saldo ||
       String(savedRow.Entregado).toLowerCase() !== status.toLowerCase()
@@ -450,12 +552,15 @@ async function guardarCambiosTicket() {
       ...row,
       Cliente: payload.cliente,
       Telefono: payload.telefono,
+      'Tipo de ticket': payload.tipoTicket,
       'Tipo de equipo': payload.tipo,
       Marca: payload.marca,
       Modelo: payload.modelo,
       Enciende: payload.enciende,
       'Falla reportada': payload.falla,
       Conceptos: payload.conceptosText,
+      'Detalle de piezas': payload.piezasText,
+      'Monto de piezas': payload.montoPiezas,
       'Monto total': payload.monto,
       Anticipo: payload.anticipo,
       'Saldo pendiente': payload.saldo,
@@ -482,10 +587,13 @@ async function guardarCambiosTicket() {
 function limpiarFormulario() {
   $('ticketForm').reset();
   $('conceptosList').innerHTML = '';
+  $('piezasList').innerHTML = '';
   $('r-preview').innerHTML = '';
   $('clearFormButton').hidden = true;
   $('err-r-cliente').hidden = true;
   $('err-r-concepto').hidden = true;
+  $('err-r-piezas').hidden = true;
+  $('err-r-monto-piezas').hidden = true;
   $('err-r-conexion').hidden = true;
   $('btnCrear').dataset.editFolio = '';
   $('btnCrear').dataset.mode = '';
@@ -493,13 +601,26 @@ function limpiarFormulario() {
   currentFolio = null;
   currentTicketData = null;
   agregarConcepto();
+  agregarPieza();
+  actualizarCamposTicket();
   $('r-cliente').focus();
 }
 
 function renderPreview(ticket) {
   const saldo = Number(ticket.saldo ?? (ticket.monto - ticket.anticipo) ?? 0);
   const estadoLabel = getTicketBalanceLabel({ ...ticket, saldo, entregado: Boolean(ticket.entregado) });
-  $('r-preview').innerHTML = `<div class="ticket-outer"><div class="ticket-header"><div class="ticket-brand"><img class="ticket-logo" src="assets/logo-huntech.png" alt="Huntech"><div><div class="brand-name">HUNTECH</div><div class="sub2">Comprobante de servicio</div></div></div></div><div class="ticket-body"><div class="folio-pill"><span>Folio</span><strong>${escapeHtml(ticket.folio)}</strong></div><div class="ticket-meta"><div class="t-row"><span class="t-label">Fecha</span><span>${escapeHtml(ticket.fecha)}</span></div><div class="t-row"><span class="t-label">Cliente</span><span>${escapeHtml(ticket.cliente)}</span></div><div class="t-row"><span class="t-label">Equipo</span><span>${escapeHtml(`${ticket.tipo} ${ticket.marca} ${ticket.modelo}`)}</span></div></div><div class="t-section">Servicio</div>${(ticket.conceptos || []).map((item) => `<div class="t-row concept"><span>${escapeHtml(item.desc)}</span><span>${fmt(item.monto)}</span></div>`).join('')}<div class="totales"><div class="t-row"><span>Monto total</span><span>${fmt(ticket.monto)}</span></div><div class="t-row"><span>Anticipo</span><span>${fmt(ticket.anticipo)}</span></div><div class="t-row saldo"><span>${estadoLabel}</span><span>${fmt(saldo)}</span></div></div><div class="footer-note"><span>Gracias por su preferencia.</span><small>Huntech · Servicio técnico</small></div></div></div><div class="download-wrap"><button type="button" class="primary-button" id="downloadButton">Descargar comprobante PDF</button><button type="button" class="secondary-button" id="copyClientDataButton">Copiar datos del cliente</button></div>`;
+  const equipo = ticketIncluyeEquipo(ticket)
+    ? `<div class="t-row"><span class="t-label">Equipo</span><span>${escapeHtml(`${ticket.tipo} ${ticket.marca} ${ticket.modelo}`)}</span></div>`
+    : '';
+  const piezas = ticketIncluyePiezas(ticket)
+    ? `<div class="t-section">Piezas y accesorios</div>${(ticket.piezas || []).map((item) => `<div class="t-row concept"><span>${escapeHtml(item.desc)}${item.modelo ? ` · Modelo: ${escapeHtml(item.modelo)}` : ''}</span></div>`).join('')}${ticket.tipoTicket === 'mixto' ? `<div class="t-row"><span class="t-label">Monto de piezas</span><span>${fmt(ticket.montoPiezas)}</span></div>` : ''}`
+    : '';
+  const conceptos = (ticket.conceptos || []).length
+    ? `<div class="t-section">Servicio</div>${ticket.conceptos.map((item) => `<div class="t-row concept"><span>${escapeHtml(item.desc)}</span><span>${fmt(item.monto)}</span></div>`).join('')}`
+    : '';
+  $('r-preview').innerHTML = `<div class="ticket-outer"><div class="ticket-header"><div class="ticket-brand"><img class="ticket-logo" src="assets/logo-huntech.png" alt="Huntech"><div><div class="brand-name">HUNTECH</div><div class="sub2">Comprobante de servicio</div></div></div></div><div class="ticket-body"><div class="folio-pill"><span>Folio</span><strong>${escapeHtml(ticket.folio)}</strong></div><div class="ticket-meta"><div class="t-row"><span class="t-label">Fecha</span><span>${escapeHtml(ticket.fecha)}</span></div><div class="t-row"><span class="t-label">Cliente</span><span>${escapeHtml(ticket.cliente)}</span></div>${equipo}</div>${piezas}${conceptos}<div class="totales"><div class="t-row"><span>Monto total</span><span>${fmt(ticket.monto)}</span></div><div class="t-row"><span>Anticipo</span><span>${fmt(ticket.anticipo)}</span></div><div class="t-row saldo"><span>${estadoLabel}</span><span>${fmt(saldo)}</span></div></div><div class="footer-note"><span>Gracias por su preferencia.</span><small>Huntech · Servicio técnico</small></div></div></div><div class="download-wrap"><button type="button" class="primary-button" id="downloadButton">Descargar comprobante PDF</button><button type="button" class="secondary-button" id="copyClientDataButton">Copiar datos del cliente</button></div>`;
+  $('r-preview').querySelector('.sub2').textContent = 'Comprobante';
+  $('r-preview').querySelector('.footer-note small').textContent = 'Huntech';
   $('downloadButton').addEventListener('click', () => descargarPDF(currentTicketData));
   $('copyClientDataButton').addEventListener('click', () => copiarDatosCliente(ticket));
 }
@@ -536,19 +657,28 @@ async function copiarDatosCliente(ticket) {
 
 function llenarFormularioDesdeTicket(ticket) {
   const normalized = normalizeTicketData(ticket);
-  const conceptos = normalized.conceptos.length ? normalized.conceptos : [{ desc: 'Diagnóstico', monto: normalized.monto || 0 }];
+  const conceptos = normalized.conceptos.length
+    ? normalized.conceptos
+    : (normalized.tipoTicket === 'equipo' ? [{ desc: 'Diagnóstico', monto: normalized.monto || 0 }] : []);
 
   $('ticketForm').reset();
   $('conceptosList').innerHTML = '';
+  $('piezasList').innerHTML = '';
   conceptos.forEach((item) => agregarConcepto(item.desc, item.monto));
+  if (!conceptos.length) agregarConcepto();
+  normalized.piezas.forEach((item) => agregarPieza(item.desc, item.modelo));
+  if (!normalized.piezas.length) agregarPieza();
   $('r-cliente').value = normalized.cliente || '';
   $('r-telefono').value = normalized.telefono || '';
+  $('r-contenido').value = normalized.tipoTicket;
   $('r-tipo').value = normalized.tipo || 'Laptop';
   $('r-marca').value = normalized.marca || '';
   $('r-modelo').value = normalized.modelo || '';
   $('r-enciende').value = normalized.enciende || 'Si';
   $('r-falla').value = normalized.falla || '';
+  $('r-monto-piezas').value = normalized.montoPiezas || '';
   $('r-anticipo').value = normalized.anticipo || 0;
+  actualizarCamposTicket();
   $('btnCrear').dataset.editFolio = normalized.folio || '';
   $('btnCrear').dataset.mode = 'edit';
   $('btnCrear').textContent = 'Guardar cambios';
@@ -567,6 +697,7 @@ async function buscarTicket(prefix) {
     renderDeliveryResults();
   } catch (error) {
     if (query) {
+      $(`err-${prefix}-folio`).textContent = error.message || 'No se encontró un ticket con ese dato.';
       $(`err-${prefix}-folio`).hidden = false;
     }
     $(`${prefix}-datos`).innerHTML = '';
@@ -584,10 +715,15 @@ function renderDeliveryResults() {
     const ticket = normalizeTicketData(data);
     const saldoLabel = getTicketBalanceLabel(ticket);
     const actions = ticket.entregado
-      ? `<div class="delivery-actions"><button type="button" class="secondary-button" data-edit-folio="${escapeHtml(ticket.folio)}">Editar conceptos</button><button type="button" class="secondary-button" data-reprint-folio="${escapeHtml(ticket.folio)}">Reimprimir ticket</button></div>`
-      : `<div class="delivery-actions"><button type="button" class="primary-button deliver-result-button" data-folio="${escapeHtml(ticket.folio)}">Marcar como entregado</button><button type="button" class="secondary-button" data-edit-folio="${escapeHtml(ticket.folio)}">Editar conceptos</button><button type="button" class="secondary-button" data-reprint-folio="${escapeHtml(ticket.folio)}">Reimprimir ticket</button></div>`;
+      ? `<div class="delivery-actions"><button type="button" class="secondary-button" data-edit-folio="${escapeHtml(ticket.folio)}">Editar ticket</button><button type="button" class="secondary-button" data-reprint-folio="${escapeHtml(ticket.folio)}">Reimprimir ticket</button></div>`
+      : `<div class="delivery-actions"><button type="button" class="primary-button deliver-result-button" data-folio="${escapeHtml(ticket.folio)}">Marcar como entregado</button><button type="button" class="secondary-button" data-edit-folio="${escapeHtml(ticket.folio)}">Editar ticket</button><button type="button" class="secondary-button" data-reprint-folio="${escapeHtml(ticket.folio)}">Reimprimir ticket</button></div>`;
     const estadoTexto = ticket.entregado ? `Entregado el ${escapeHtml(ticket.fechaEntrega || '—')}` : 'Pendiente';
-    return `<article class="delivery-result"><div class="folio-display"><strong>${escapeHtml(ticket.cliente)}</strong> - ${escapeHtml(`${ticket.tipo} ${ticket.marca} ${ticket.modelo}`)}<br>Folio: ${escapeHtml(ticket.folio)}<br>Teléfono: ${escapeHtml(ticket.telefono)}<br>Recibido: ${escapeHtml(ticket.fecha)} - ${saldoLabel}: ${fmt(ticket.saldo)}<br>Falla reportada: ${escapeHtml(ticket.falla || '—')}<br>Estado: ${estadoTexto}</div>${actions}</article>`;
+    const equipo = ticketIncluyeEquipo(ticket) ? escapeHtml(`${ticket.tipo} ${ticket.marca} ${ticket.modelo}`) : '';
+    const piezas = ticketIncluyePiezas(ticket)
+      ? `<br>Piezas: ${ticket.piezas.map((item) => `${escapeHtml(item.desc)}${item.modelo ? ` (${escapeHtml(item.modelo)})` : ''}`).join(', ')}`
+      : '';
+    const falla = ticketIncluyeEquipo(ticket) ? `<br>Falla reportada: ${escapeHtml(ticket.falla || '—')}` : '';
+    return `<article class="delivery-result"><div class="folio-display"><strong>${escapeHtml(ticket.cliente)}</strong>${equipo ? ` - ${equipo}` : ''}${piezas}<br>Folio: ${escapeHtml(ticket.folio)}<br>Teléfono: ${escapeHtml(ticket.telefono)}<br>Recibido: ${escapeHtml(ticket.fecha)} - ${saldoLabel}: ${fmt(ticket.saldo)}${falla}<br>Estado: ${estadoTexto}</div>${actions}</article>`;
   }).join('') : '<p class="hint">No hay tickets en este filtro.</p>';
 
   document.querySelectorAll('.deliver-result-button').forEach((button) => button.addEventListener('click', () => marcarEntregado(button.dataset.folio)));
@@ -611,10 +747,15 @@ function reimprimirTicket(folio) {
     folio: normalized.folio,
     fecha: normalized.fecha,
     cliente: normalized.cliente,
+    tipoTicket: normalized.tipoTicket,
     tipo: normalized.tipo,
     marca: normalized.marca,
     modelo: normalized.modelo,
-    conceptos: normalized.conceptos.length ? normalized.conceptos : [{ desc: 'Servicio', monto: normalized.monto }],
+    piezas: normalized.piezas,
+    montoPiezas: normalized.montoPiezas,
+    conceptos: normalized.conceptos.length
+      ? normalized.conceptos
+      : (ticketIncluyeEquipo(normalized) ? [{ desc: 'Servicio', monto: normalized.monto }] : []),
     monto: normalized.monto,
     anticipo: normalized.anticipo,
     saldo: normalized.saldo,
@@ -663,7 +804,7 @@ async function loadImageFromUrl(url) {
 async function descargarPDF(ticket) {
   const { jsPDF } = window.jspdf;
   const width = 100;
-  const height = 130 + Math.max(0, (ticket.conceptos || []).length - 1) * 5;
+  const height = 130 + Math.max(0, (ticket.conceptos || []).length - 1) * 5 + (ticket.piezas || []).length * 7;
   const doc = new jsPDF({ unit: 'mm', format: [width, height] });
   const orange = [240, 90, 40];
   const gray = [85, 85, 85];
@@ -693,9 +834,9 @@ async function descargarPDF(ticket) {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   if (logoImage) {
-    doc.text('Comprobante de servicio', 24, 16);
+    doc.text('Comprobante', 24, 16);
   } else {
-    doc.text('Comprobante de servicio', width / 2, 16, { align: 'center' });
+    doc.text('Comprobante', width / 2, 16, { align: 'center' });
   }
 
   let y = 30;
@@ -720,24 +861,50 @@ async function descargarPDF(ticket) {
 
   field('Fecha:', ticket.fecha);
   field('Cliente:', ticket.cliente);
-  field('Equipo:', `${ticket.tipo} ${ticket.marca} ${ticket.modelo}`.trim());
+  if (ticketIncluyeEquipo(ticket)) {
+    field('Equipo:', `${ticket.tipo} ${ticket.marca} ${ticket.modelo}`.trim());
+  }
   y += 3;
 
-  doc.setTextColor(...orange);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text('SERVICIO', 6, y);
-  y += 5;
+  if (ticketIncluyePiezas(ticket)) {
+    doc.setTextColor(...orange);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('PIEZAS Y ACCESORIOS', 6, y);
+    y += 5;
 
-  doc.setTextColor(0, 0, 0);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  (ticket.conceptos || []).forEach((item) => {
-    const lines = doc.splitTextToSize(item.desc, width - 30);
-    doc.text(lines, 6, y);
-    doc.text(`$${(Number(item.monto) || 0).toFixed(2)}`, width - 6, y, { align: 'right' });
-    y += 4.4 * lines.length;
-  });
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    (ticket.piezas || []).forEach((item) => {
+      const description = `${item.desc}${item.modelo ? ` · Modelo: ${item.modelo}` : ''}`;
+      const lines = doc.splitTextToSize(description, width - 12);
+      doc.text(lines, 6, y);
+      y += 4.4 * lines.length;
+    });
+    if (ticket.tipoTicket === 'mixto') {
+      field('Monto de piezas:', fmt(ticket.montoPiezas));
+      y += 1;
+    }
+  }
+
+  if ((ticket.conceptos || []).length) {
+    doc.setTextColor(...orange);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('SERVICIO', 6, y);
+    y += 5;
+
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    (ticket.conceptos || []).forEach((item) => {
+      const lines = doc.splitTextToSize(item.desc, width - 30);
+      doc.text(lines, 6, y);
+      doc.text(`$${(Number(item.monto) || 0).toFixed(2)}`, width - 6, y, { align: 'right' });
+      y += 4.4 * lines.length;
+    });
+  }
 
   y += 3;
   doc.setFillColor(247, 247, 247);
@@ -762,7 +929,7 @@ async function descargarPDF(ticket) {
   doc.setFontSize(8);
   doc.text('Gracias por su preferencia.', width / 2, y, { align: 'center' });
   doc.setTextColor(...gray);
-  doc.text('Huntech · Servicio técnico', width / 2, y + 5, { align: 'center' });
+  doc.text('Huntech', width / 2, y + 5, { align: 'center' });
   doc.save(`ticket-${ticket.folio}.pdf`);
 }
 
